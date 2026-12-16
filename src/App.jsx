@@ -4,6 +4,7 @@
     ArrowLeft, ArrowRight, Bell, BookOpen, Check, ChevronDown,
     Clock3, Download, Expand, FileText, Heart, Home, Library,
     ListMusic, Menu, Moon, Music2, Pause, Pin, Plus, RotateCcw, Search,
+    SkipBack, SkipForward, Volume2, VolumeX,
     Settings, SlidersHorizontal, Sparkles, StickyNote, Trash2, Upload, X,
   } from 'lucide-react'
   import { themes } from './data/themes'
@@ -20,6 +21,15 @@
     { id: 1, title: 'The Midnight Library', author: 'Matt Haig', page: 214, total: 304, status: 'Currently Reading', cover: 'https://images.unsplash.com/photo-1544947950-fa07a98d237f?auto=format&fit=crop&w=500&q=80', notes: 'A quiet reminder that lives are made of choices.' },
     { id: 2, title: 'The Creative Act', author: 'Rick Rubin', page: 142, total: 432, status: 'Currently Reading', cover: 'https://images.unsplash.com/photo-1543002588-bfa74002ed7e?auto=format&fit=crop&w=500&q=80', notes: 'Keep the signal clear.' },
     { id: 3, title: 'Norwegian Wood', author: 'Haruki Murakami', page: 296, total: 296, status: 'Finished', cover: 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=500&q=80', notes: '' },
+  ]
+
+  const musicTracks = [
+    { name: 'Jesus Bus', artist: 'This Is A Robbery', url: '/music/mp3/This%20Is%20A%20Robbery%20-%20DIY%20Another%20Day%20-%2001%20Jesus%20Bus.mp3' },
+    { name: 'Prove It If You’re Awful', artist: 'This Is A Robbery', url: '/music/mp3/This%20Is%20A%20Robbery%20-%20DIY%20Another%20Day%20-%2002%20Prove%20It%20If%20You%27re%20Awful.mp3' },
+    { name: 'Basement', artist: 'This Is A Robbery', url: '/music/mp3/This%20Is%20A%20Robbery%20-%20DIY%20Another%20Day%20-%2003%20Basement.mp3' },
+    { name: 'Farkanna Hola', artist: 'Tunna Bell Thapa', url: '/music/mp3/Farkanna%20Hola%20(%20Official%20Lyrical%20Video%20)%20Prod.%20by%20Tunna%20Bell%20Thapa%20%23shotoniphone.mp3' },
+    { name: 'Mutu Mero Chorera', artist: 'Behos · Sushant KC', url: '/music/mp3/mutu%20mero%20chorera%20%5Bbehos-sushant%20kc%5Dkaran%20batta__lyrics.mp3' },
+    { name: 'Kasari', artist: 'Yabesh Thapa', url: '/music/mp3/Yabesh%20Thapa%20-%20Kasari%20_%20%E0%A4%95%E0%A4%B8%E0%A4%B0%E0%A5%80.mp3' },
   ]
 
   function App() {
@@ -203,46 +213,82 @@
     const [playing, setPlaying] = useState(false)
     const [track, setTrack] = useState(0)
     const [volume, setVolume] = useState(55)
-    const [progress, setProgress] = useState(38)
+    const [progress, setProgress] = useState(0)
+    const [currentTime, setCurrentTime] = useState(0)
+    const [duration, setDuration] = useState(0)
     const [uploads, setUploads] = useState([])
     const [ambient, setAmbient] = useState({ Rain: 42, Fireplace: 18, Wind: 0, Birds: 12 })
     const audioRef = useRef(null)
-    const demoTracks = ['Soft Piano at Midnight', 'Rain on the Window', 'Warmth in the Halls', 'An Orbit Home']
-    const tracks = [...demoTracks, ...uploads.map(item => item.name)]
-    const activeUpload = uploads.find(item => item.name === tracks[track])
+    const shouldAutoPlay = useRef(false)
+    const tracks = [...musicTracks, ...uploads]
+    const activeTrack = tracks[track] || tracks[0]
 
     useEffect(() => () => uploads.forEach(item => URL.revokeObjectURL(item.url)), [uploads])
     useEffect(() => { if (audioRef.current) audioRef.current.volume = volume / 100 }, [volume])
+    useEffect(() => {
+      const audio = audioRef.current
+      if (!audio) return
+      setProgress(0)
+      setCurrentTime(0)
+      setDuration(0)
+      audio.load()
+      if (shouldAutoPlay.current) {
+        audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
+        shouldAutoPlay.current = false
+      } else {
+        setPlaying(false)
+      }
+    }, [track])
 
     const togglePlayback = async () => {
-      if (activeUpload && audioRef.current) {
-        if (playing) audioRef.current.pause()
-        else await audioRef.current.play()
+      const audio = audioRef.current
+      if (!audio) return
+      if (playing) {
+        audio.pause()
+        setPlaying(false)
+      } else {
+        try {
+          await audio.play()
+          setPlaying(true)
+        } catch {
+          setPlaying(false)
+        }
       }
-      setPlaying(value => !value)
     }
 
     const addFiles = (event) => {
       const files = Array.from(event.target.files || []).filter(file => file.type.startsWith('audio/'))
       if (!files.length) return
-      setUploads(old => [...old, ...files.map(file => ({ name: file.name.replace(/\.[^.]+$/, ''), url: URL.createObjectURL(file) }))])
+      setUploads(old => [...old, ...files.map(file => ({ name: file.name.replace(/\.[^.]+$/, ''), artist: 'Your uploaded audio', url: URL.createObjectURL(file) }))])
     }
 
     const changeTrack = (next) => {
-      setPlaying(false)
+      shouldAutoPlay.current = playing
       setTrack((next + tracks.length) % tracks.length)
+    }
+
+    const selectTrack = (next) => {
+      shouldAutoPlay.current = true
+      setTrack(next)
+    }
+
+    const formatTime = (seconds) => {
+      if (!Number.isFinite(seconds)) return '0:00'
+      const minutes = Math.floor(seconds / 60)
+      const remainder = Math.floor(seconds % 60)
+      return `${minutes}:${remainder.toString().padStart(2, '0')}`
     }
 
     return <>
       <PageHeading eyebrow="SOUND ROOM" title="Music" action={<label className="secondary upload"><Upload size={15} /> Upload audio<input type="file" accept="audio/*" multiple onChange={addFiles} /></label>} />
       <div className="music-layout"><section className="player">
-        {activeUpload && <audio ref={audioRef} src={activeUpload.url} onEnded={() => changeTrack(track + 1)} onTimeUpdate={e => setProgress(e.currentTarget.duration ? e.currentTarget.currentTime / e.currentTarget.duration * 100 : 0)} />}
+        <audio ref={audioRef} src={activeTrack.url} preload="metadata" onLoadedMetadata={e => setDuration(e.currentTarget.duration)} onEnded={() => changeTrack(track + 1)} onTimeUpdate={e => { setCurrentTime(e.currentTarget.currentTime); setProgress(e.currentTarget.duration ? e.currentTarget.currentTime / e.currentTarget.duration * 100 : 0) }} />
         <div className="album-art"><div className="album-ring" /><Moon size={54} /></div>
-        <div className="track-meta"><p>NOW PLAYING</p><h2>{tracks[track]}</h2><span>{activeUpload ? 'Your uploaded audio' : 'Vibe Desk Sessions · Demo ambience'}</span></div>
-        <div className="seek"><span>{activeUpload ? `${Math.round(progress)}%` : '1:24'}</span><input type="range" value={progress} onChange={e => { setProgress(Number(e.target.value)); if (activeUpload && audioRef.current?.duration) audioRef.current.currentTime = activeUpload ? audioRef.current.duration * Number(e.target.value) / 100 : 0 }} /><span>{activeUpload ? 'Uploaded' : '3:42'}</span></div>
+        <div className="track-meta"><p>NOW PLAYING</p><h2>{activeTrack.name}</h2><span>{activeTrack.artist}</span></div>
+        <div className="seek"><span>{formatTime(currentTime)}</span><input type="range" value={progress} onChange={e => { const next = Number(e.target.value); setProgress(next); if (audioRef.current?.duration) { const nextTime = audioRef.current.duration * next / 100; audioRef.current.currentTime = nextTime; setCurrentTime(nextTime) } }} /><span>{formatTime(duration)}</span></div>
         <div className="player-controls"><button onClick={() => changeTrack(track - 1)} aria-label="Previous track"><ArrowLeft /></button><button className="play" onClick={togglePlayback} aria-label={playing ? 'Pause' : 'Play'}>{playing ? <Pause fill="currentColor" /> : <span className="play-shape" />}</button><button onClick={() => changeTrack(track + 1)} aria-label="Next track"><ArrowRight /></button></div>
         <div className="volume"><SlidersHorizontal size={15} /><input type="range" value={volume} onChange={e => setVolume(Number(e.target.value))} aria-label="Music volume" /></div>
-      </section><section className="mixer"><div className="section-title"><h3>Ambient sounds</h3><span>Independent levels</span></div>{Object.entries(ambient).map(([name, value]) => <div className="sound-row" key={name}><button className={value ? 'on' : ''} onClick={() => setAmbient(old => ({ ...old, [name]: old[name] ? 0 : 40 }))}><span /></button><b>{name}</b><input type="range" value={value} onChange={e => setAmbient(old => ({ ...old, [name]: Number(e.target.value) }))} /><small>{value}%</small></div>)}</section></div>
+      </section><section className="mixer"><div className="section-title"><h3>Library</h3><span>{tracks.length} tracks</span></div><div className="track-list">{tracks.map((item, index) => <button key={`${item.name}-${index}`} className={index === track ? 'active' : ''} onClick={() => selectTrack(index)}><span className="track-number">{index === track && playing ? <Pause size={13} /> : index + 1}</span><span><b>{item.name}</b><small>{item.artist}</small></span></button>)}</div><div className="section-title ambient-title"><h3>Ambient sounds</h3><span>Independent levels</span></div>{Object.entries(ambient).map(([name, value]) => <div className="sound-row" key={name}><button className={value ? 'on' : ''} onClick={() => setAmbient(old => ({ ...old, [name]: old[name] ? 0 : 40 }))}><span /></button><b>{name}</b><input type="range" value={value} onChange={e => setAmbient(old => ({ ...old, [name]: Number(e.target.value) }))} /><small>{value}%</small></div>)}</section></div>
     </>
   }
 
@@ -277,12 +323,51 @@
 
   function VibeMode({ theme, themeId, setThemeId, themes, books, notes, now, onClose }) {
     const [controls, setControls] = useState(true)
+    const [playing, setPlaying] = useState(false)
+    const [track, setTrack] = useState(0)
+    const [volume, setVolume] = useState(45)
     const [muted, setMuted] = useState(false)
+    const audioRef = useRef(null)
+    const shouldAutoPlay = useRef(false)
     const timer = useRef()
+    const activeTrack = musicTracks[track]
     const toggleFullscreen = () => {
       if (document.fullscreenElement) document.exitFullscreen()
       else document.documentElement.requestFullscreen?.()
     }
+    const togglePlayback = async () => {
+      const audio = audioRef.current
+      if (!audio) return
+      if (playing) {
+        audio.pause()
+        setPlaying(false)
+      } else {
+        try {
+          await audio.play()
+          setPlaying(true)
+        } catch {
+          setPlaying(false)
+        }
+      }
+    }
+    const changeTrack = (next, autoplay = playing) => {
+      shouldAutoPlay.current = autoplay
+      setTrack((next + musicTracks.length) % musicTracks.length)
+    }
+    useEffect(() => {
+      if (audioRef.current) audioRef.current.volume = muted ? 0 : volume / 100
+    }, [volume, muted])
+    useEffect(() => {
+      const audio = audioRef.current
+      if (!audio) return
+      audio.load()
+      if (shouldAutoPlay.current) {
+        audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
+        shouldAutoPlay.current = false
+      } else {
+        setPlaying(false)
+      }
+    }, [track])
     useEffect(() => {
       const move = () => { setControls(true); clearTimeout(timer.current); timer.current = setTimeout(() => setControls(false), 2200) }
       const onKey = (event) => {
@@ -296,11 +381,24 @@
     const reading = books.find(b => b.status === 'Currently Reading')
     const selectedNote = notes.find(n => n.pinned) || notes[0]
     return <motion.div className="vibe-mode" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} style={{ backgroundImage: `linear-gradient(rgba(8,10,12,.18), rgba(8,10,12,.42)), url(${theme.image})` }}>
+      <audio ref={audioRef} src={activeTrack.url} preload="metadata" onEnded={() => changeTrack(track + 1, true)} />
       <SceneEffects scene={theme.scene} />
       <div className="vibe-clock"><strong>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</strong><p>{now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</p></div>
       {reading && <motion.div className="vibe-book" initial={{ x: -20, opacity: 0 }} animate={{ x: 0, opacity: 1 }}><img src={reading.cover} alt="" /><div><small>CURRENTLY READING</small><h3>{reading.title}</h3><div className="progress"><i style={{ width: `${reading.page / reading.total * 100}%` }} /></div></div></motion.div>}
       {selectedNote && <motion.div className="vibe-note" initial={{ x: 20, opacity: 0 }} animate={{ x: 0, opacity: 1 }} style={{ background: selectedNote.color }}><Pin size={14} /><p>{selectedNote.text}</p></motion.div>}
-      <motion.div className={`vibe-controls ${controls ? 'visible' : ''}`} animate={{ opacity: controls ? 1 : 0 }}><button onClick={onClose}><ArrowLeft size={16} /> Exit Vibe</button><div><button onClick={() => setMuted(m => !m)} aria-label={muted ? 'Unmute' : 'Mute'}>{muted ? <X size={16} /> : <Music2 size={16} />}</button><button onClick={toggleFullscreen} aria-label="Fullscreen"><Expand size={16} /></button></div><select value={themeId} onChange={e => setThemeId(e.target.value)} aria-label="Scene">{themes.map(t => <option value={t.id} key={t.id}>{t.name}</option>)}</select></motion.div>
+      <motion.div className="vibe-music" initial={{ x: '-50%', y: 18, opacity: 0 }} animate={{ x: '-50%', y: 0, opacity: 1 }}>
+        <motion.div className="vibe-record" animate={{ rotate: playing ? 360 : 0 }} transition={{ duration: 7, repeat: playing ? Infinity : 0, ease: 'linear' }}><Music2 size={17} /></motion.div>
+        <div className="vibe-track"><b>{activeTrack.name}</b><small>{activeTrack.artist}</small></div>
+        <div className={`vibe-wave ${playing ? 'playing' : ''}`} aria-hidden="true">{[0, 1, 2, 3, 4].map(bar => <motion.i key={bar} animate={playing ? { scaleY: [0.35, 1, 0.45, 0.8, 0.35] } : { scaleY: 0.2 }} transition={playing ? { duration: 0.9, repeat: Infinity, delay: bar * 0.12, ease: 'easeInOut' } : { duration: 0.2 }} />)}</div>
+        <div className="vibe-music-actions">
+          <button onClick={() => changeTrack(track - 1)} aria-label="Previous track"><SkipBack size={15} /></button>
+          <button className="vibe-play" onClick={togglePlayback} aria-label={playing ? 'Pause music' : 'Play music'}>{playing ? <Pause size={15} fill="currentColor" /> : <span className="play-shape" />}</button>
+          <button onClick={() => changeTrack(track + 1)} aria-label="Next track"><SkipForward size={15} /></button>
+        </div>
+        <input className="vibe-volume" type="range" min="0" max="100" value={volume} aria-label="Music volume" onChange={e => { setVolume(Number(e.target.value)); setMuted(false) }} />
+        <button className="vibe-mute" onClick={() => setMuted(value => !value)} aria-label={muted ? 'Unmute music' : 'Mute music'}>{muted ? <VolumeX size={15} /> : <Volume2 size={15} />}</button>
+      </motion.div>
+      <motion.div className={`vibe-controls ${controls ? 'visible' : ''}`} animate={{ opacity: controls ? 1 : 0 }}><button onClick={onClose}><ArrowLeft size={16} /> Exit Vibe</button><div><button onClick={toggleFullscreen} aria-label="Fullscreen"><Expand size={16} /></button></div><select value={themeId} onChange={e => setThemeId(e.target.value)} aria-label="Scene">{themes.map(t => <option value={t.id} key={t.id}>{t.name}</option>)}</select></motion.div>
     </motion.div>
   }
 
