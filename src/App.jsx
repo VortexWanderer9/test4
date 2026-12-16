@@ -1,7 +1,7 @@
   import { useEffect, useMemo, useRef, useState } from 'react'
   import { motion, AnimatePresence } from 'framer-motion'
   import {
-    ArrowLeft, ArrowRight, Bell, BookOpen, Check, ChevronDown,
+    ArrowLeft, ArrowRight, BookOpen, Check,
     Clock3, Download, Expand, FileText, Heart, Home, Library,
     ListMusic, Menu, Moon, Music2, Pause, Pin, Plus, RotateCcw, Search,
     SkipBack, SkipForward, Volume2, VolumeX,
@@ -99,7 +99,6 @@
             ))}
           </nav>
           <button className="enter-vibe" onClick={enterVibe}><Sparkles size={17} /><span>Enter Vibe Mode</span></button>
-          <button className="profile"><span className="avatar">TW</span><span><b>Tyrell</b><small>Personal space</small></span><ChevronDown size={15} /></button>
         </aside>
 
         {navOpen && <button className="nav-backdrop" aria-label="Close navigation" onClick={() => setNavOpen(false)} />}
@@ -111,7 +110,7 @@
         <main className="workspace">
           <AnimatePresence mode="wait">
             <motion.section key={active} className="page" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.22 }}>
-              {active === 'home' && <HomePage theme={currentTheme} themes={themes} favorites={favorites} books={books} notes={notes} now={now} enterVibe={enterVibe} setActive={setActive} />}
+              {active === 'home' && <HomePage theme={currentTheme} themes={themes} favorites={favorites} books={books} notes={notes} now={now} setActive={setActive} />}
               {active === 'themes' && <ThemesPage themes={themes} favorites={favorites} toggleFavorite={toggleFavorite} themeId={themeId} setThemeId={setThemeId} setPreview={setPreview} />}
               {active === 'books' && <BooksPage books={books} setBooks={setBooks} />}
               {active === 'notes' && <NotesPage notes={notes} setNotes={setNotes} />}
@@ -133,20 +132,20 @@
     return <div className="page-heading"><div>{eyebrow && <p className="eyebrow">{eyebrow}</p>}<h1>{title}</h1></div>{action}</div>
   }
 
-  function HomePage({ theme, themes, favorites, books, notes, now, enterVibe, setActive }) {
+  function HomePage({ theme, themes, favorites, books, notes, now, setActive }) {
     const reading = books.find(b => b.status === 'Currently Reading') || books[0]
     const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 18 ? 'Good afternoon' : 'Good evening'
     return (
       <>
-        <PageHeading eyebrow={now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} title={`${greeting}, Tyrell.`} action={<button className="icon-button" aria-label="Notifications"><Bell size={18} /></button>} />
-        <div className="home-grid">
+        <PageHeading eyebrow={now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} title={`${greeting}, Tyrell.`} />
+        <div className={`home-grid ${notes.length ? '' : 'without-notes'}`}>
           <motion.div className="hero" style={{ backgroundImage: `linear-gradient(90deg, rgba(18,19,22,.72), rgba(18,19,22,.08)), url(${theme.image})` }} whileHover={{ scale: 1.002 }}>
-            <div className="hero-content"><p>{theme.eyebrow}</p><h2>{theme.name}</h2><div className="hero-actions"><button className="primary" onClick={enterVibe}><Sparkles size={16} /> Enter Vibe Mode</button><button className="round" onClick={() => setActive('themes')} aria-label="Explore themes"><ArrowRight size={17} /></button></div></div>
+            <div className="hero-content"><p>{theme.eyebrow}</p><h2>{theme.name}</h2><div className="hero-actions"><button className="primary" onClick={() => setActive('themes')}>Explore themes <ArrowRight size={15} /></button></div></div>
           </motion.div>
           <div className="clock-card"><Clock3 size={17} /><div><strong>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</strong><span>{now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</span></div></div>
           <section className="home-section"><div className="section-title"><h3>Favorite places</h3><button onClick={() => setActive('themes')}>View all</button></div><div className="favorite-row">{favorites.slice(0, 3).map(id => { const t = themes.find(x => x.id === id); return t && <button className="favorite-place" key={id} style={{ backgroundImage: `url(${t.image})` }} onClick={() => setActive('themes')}><span>{t.name}</span></button> })}</div></section>
           <section className="reading-card"><div className="section-title"><h3>Currently reading</h3><button onClick={() => setActive('books')}>Library</button></div>{reading && <div className="reading-row"><img src={reading.cover} alt="" /><div><span>{reading.author}</span><h3>{reading.title}</h3><div className="progress"><i style={{ width: `${reading.page / reading.total * 100}%` }} /></div><small>{Math.round(reading.page / reading.total * 100)}% · page {reading.page}</small></div></div>}</section>
-          <section className="notes-preview"><div className="section-title"><h3>Recent notes</h3><button onClick={() => setActive('notes')}>Open canvas</button></div><div className="mini-note-row">{notes.slice(0, 2).map(note => <div key={note.id} style={{ background: note.color }}><Pin size={13} /><p>{note.text}</p></div>)}</div></section>
+          {notes.length > 0 && <section className="notes-preview"><div className="section-title"><h3>Recent notes</h3><button onClick={() => setActive('notes')}>Open canvas</button></div><div className="mini-note-row">{notes.slice(0, 2).map(note => <div key={note.id} style={{ background: note.color }}><Pin size={13} /><p>{note.text}</p></div>)}</div></section>}
         </div>
       </>
     )
