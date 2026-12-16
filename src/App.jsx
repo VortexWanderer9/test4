@@ -1,4 +1,4 @@
-  import { useEffect, useMemo, useRef, useState } from 'react'
+  import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
   import { motion, AnimatePresence } from 'framer-motion'
   import {
     ArrowLeft, ArrowRight, BookOpen, Check,
@@ -32,6 +32,98 @@
     { name: 'Kasari', artist: 'Yabesh Thapa', url: '/music/mp3/Yabesh%20Thapa%20-%20Kasari%20_%20%E0%A4%95%E0%A4%B8%E0%A4%B0%E0%A5%80.mp3' },
   ]
 
+  const defaultCustomization = { format: '24', date: 'Full date', blur: 8, brightness: 72, motion: 'Subtle', greeting: true }
+  const formatClock = (date, format) => date.toLocaleTimeString([], {
+    hour: format === '24' ? '2-digit' : 'numeric',
+    minute: '2-digit',
+    hour12: format === '12',
+  })
+  const formatCalendarDate = (date, format) => {
+    if (format === 'Weekday') return date.toLocaleDateString([], { weekday: 'long' })
+    if (format === 'Month & day') return date.toLocaleDateString([], { month: 'long', day: 'numeric' })
+    return date.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })
+  }
+
+  const startsWithBytes = (bytes, signature, offset = 0) => signature.every((byte, index) => bytes[offset + index] === byte)
+  const hasValidImageData = async file => {
+    const bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer())
+    const type = file.type.toLowerCase()
+    const signatureMatches = type === 'image/jpeg' ? startsWithBytes(bytes, [0xff, 0xd8, 0xff])
+      : type === 'image/png' ? startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+        : type === 'image/gif' ? startsWithBytes(bytes, [0x47, 0x49, 0x46, 0x38])
+          : type === 'image/webp' ? startsWithBytes(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWithBytes(bytes, [0x57, 0x45, 0x42, 0x50], 8)
+            : type === 'image/avif' ? startsWithBytes(bytes, [0x66, 0x74, 0x79, 0x70], 4) && (new TextDecoder().decode(bytes.slice(8, 12)) === 'avif' || new TextDecoder().decode(bytes.slice(8, 12)) === 'avis')
+              : false
+    if (!signatureMatches) return false
+    try {
+      const bitmap = await createImageBitmap(file)
+      bitmap.close()
+      return true
+    } catch {
+      return false
+    }
+  }
+  const hasValidAudioData = async file => {
+    const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer())
+    const type = file.type.toLowerCase()
+    const mp3 = startsWithBytes(bytes, [0x49, 0x44, 0x33]) || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
+    const wav = startsWithBytes(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWithBytes(bytes, [0x57, 0x41, 0x56, 0x45], 8)
+    const ogg = startsWithBytes(bytes, [0x4f, 0x67, 0x67, 0x53])
+    const mp4 = startsWithBytes(bytes, [0x66, 0x74, 0x79, 0x70], 4)
+    const flac = startsWithBytes(bytes, [0x66, 0x4c, 0x61, 0x43])
+    const webm = startsWithBytes(bytes, [0x1a, 0x45, 0xdf, 0xa3])
+    const aac = bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0
+    const signatures = {
+      'audio/mpeg': mp3, 'audio/mp3': mp3,
+      'audio/wav': wav, 'audio/x-wav': wav,
+      'audio/ogg': ogg, 'audio/opus': ogg || webm,
+      'audio/mp4': mp4, 'audio/x-m4a': mp4,
+      'audio/aac': aac, 'audio/flac': flac, 'audio/webm': webm,
+    }
+    return file.size > 0 && signatures[type] === true
+  }
+
+  const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  const isSafeCover = value => typeof value === 'string'
+    && value.length <= 8_000_000
+    && (/^https:\/\//i.test(value) || /^data:image\/(?:jpeg|png|webp|gif|avif);base64,/i.test(value))
+  const isValidExport = data => {
+    const allowedKeys = ['books', 'notes', 'entries', 'themeId', 'favorites']
+    if (!isRecord(data) || !Object.keys(data).length || Object.keys(data).some(key => !allowedKeys.includes(key))) return false
+    if ('themeId' in data && !themes.some(theme => theme.id === data.themeId)) return false
+    if ('favorites' in data && (!Array.isArray(data.favorites) || data.favorites.length > themes.length || data.favorites.some(id => !themes.some(theme => theme.id === id)))) return false
+    if ('books' in data && (!Array.isArray(data.books) || data.books.length > 500 || data.books.some(book =>
+      !isRecord(book)
+      || !(typeof book.id === 'string' || (typeof book.id === 'number' && Number.isFinite(book.id)))
+      || typeof book.title !== 'string' || book.title.length > 300
+      || typeof book.author !== 'string' || book.author.length > 300
+      || !Number.isInteger(book.page) || book.page < 0
+      || !Number.isInteger(book.total) || book.total < 1 || book.page > book.total
+      || !['Want to Read', 'Currently Reading', 'Finished'].includes(book.status)
+      || !isSafeCover(book.cover)
+      || (book.notes !== undefined && (typeof book.notes !== 'string' || book.notes.length > 10_000))
+    ))) return false
+    if ('notes' in data && (!Array.isArray(data.notes) || data.notes.length > 1000 || data.notes.some(note =>
+      !isRecord(note)
+      || !(typeof note.id === 'string' || (typeof note.id === 'number' && Number.isFinite(note.id)))
+      || typeof note.text !== 'string' || note.text.length > 10_000
+      || typeof note.color !== 'string' || !/^#[\da-f]{6}$/i.test(note.color)
+      || !Number.isFinite(note.x) || !Number.isFinite(note.y)
+      || !Number.isFinite(note.w) || note.w < 100 || note.w > 2000
+      || !Number.isFinite(note.h) || note.h < 100 || note.h > 2000
+      || typeof note.pinned !== 'boolean'
+    ))) return false
+    if ('entries' in data && (!Array.isArray(data.entries) || data.entries.length > 5000 || data.entries.some(entry =>
+      !isRecord(entry)
+      || !(typeof entry.id === 'string' || (typeof entry.id === 'number' && Number.isFinite(entry.id)))
+      || typeof entry.date !== 'string' || !Number.isFinite(Date.parse(entry.date))
+      || typeof entry.mood !== 'string' || entry.mood.length > 80
+      || typeof entry.title !== 'string' || entry.title.length > 500
+      || typeof entry.body !== 'string' || entry.body.length > 100_000
+    ))) return false
+    return true
+  }
+
   function App() {
     const [active, setActive] = usePersisted('vibe-active', 'home')
     const [themeId, setThemeId] = usePersisted('vibe-theme', 'library')
@@ -44,10 +136,25 @@
     const [entries, setEntries] = usePersisted('vibe-journal', [
       { id: 1, date: '2026-12-16T09:20', mood: 'Calm', title: 'A quieter morning', body: 'The rain made the whole room feel smaller, softer. I opened the curtains and let the grey light stay awhile.' },
     ])
+    const [customization, setCustomization] = usePersisted('vibe-customization', defaultCustomization)
     const [vibe, setVibe] = useState(false)
     const [preview, setPreview] = useState(null)
     const [navOpen, setNavOpen] = useState(false)
     const [now, setNow] = useState(new Date())
+    const [audioUploads, setAudioUploads] = useState([])
+    const [track, setTrack] = useState(0)
+    const [playing, setPlaying] = useState(false)
+    const [volume, setVolume] = useState(55)
+    const [muted, setMuted] = useState(false)
+    const [progress, setProgress] = useState(0)
+    const [currentTime, setCurrentTime] = useState(0)
+    const [duration, setDuration] = useState(0)
+    const [playbackError, setPlaybackError] = useState('')
+    const audioRef = useRef(null)
+    const audioUrlsRef = useRef(new Set())
+    const shouldAutoPlay = useRef(false)
+    const tracks = [...musicTracks, ...audioUploads]
+    const activeTrack = tracks[track] || tracks[0]
 
     useEffect(() => {
       const timer = setInterval(() => setNow(new Date()), 1000)
@@ -63,6 +170,36 @@
       window.history.replaceState(null, '', `#${active}`)
     }, [active])
 
+    useEffect(() => {
+      const audio = audioRef.current
+      if (!audio) return
+      audio.load()
+      setProgress(0)
+      setCurrentTime(0)
+      setDuration(0)
+      setPlaybackError('')
+      if (shouldAutoPlay.current) {
+        audio.play().then(() => setPlaying(true)).catch(error => {
+          console.error('Could not play the selected track', error)
+          setPlaybackError('This track could not be played. Try another one.')
+          setPlaying(false)
+        })
+        shouldAutoPlay.current = false
+      } else {
+        audio.pause()
+        setPlaying(false)
+      }
+    }, [activeTrack.url])
+
+    useEffect(() => {
+      if (audioRef.current) audioRef.current.volume = muted ? 0 : volume / 100
+    }, [volume, muted])
+
+    useEffect(() => () => {
+      audioRef.current?.pause()
+      audioUrlsRef.current.forEach(url => URL.revokeObjectURL(url))
+    }, [])
+
     const currentTheme = themes.find(t => t.id === themeId) || themes[0]
 
     useEffect(() => {
@@ -76,6 +213,60 @@
     const toggleFavorite = (id) => setFavorites(old => old.includes(id) ? old.filter(x => x !== id) : [...old, id])
     const enterVibe = () => { setVibe(true); setNavOpen(false) }
 
+    const togglePlayback = async () => {
+      const audio = audioRef.current
+      if (!audio) return
+      if (playing) {
+        audio.pause()
+        setPlaying(false)
+      } else {
+        try {
+          await audio.play()
+          setPlaybackError('')
+          setPlaying(true)
+        } catch (error) {
+          console.error('Could not start audio playback', error)
+          setPlaybackError('Audio playback failed. Try another track.')
+          setPlaying(false)
+        }
+      }
+    }
+
+    const changeTrack = (next, autoplay = playing) => {
+      shouldAutoPlay.current = autoplay
+      setTrack((next + tracks.length) % tracks.length)
+    }
+
+    const selectTrack = (next) => {
+      shouldAutoPlay.current = true
+      setTrack(next)
+    }
+
+    const addAudioFiles = (files) => {
+      const items = files.map(file => {
+        const url = URL.createObjectURL(file)
+        audioUrlsRef.current.add(url)
+        return { name: file.name.replace(/\.[^.]+$/, ''), artist: 'Your uploaded audio', url }
+      })
+      setAudioUploads(old => [...old, ...items])
+    }
+
+    const seek = (value) => {
+      const next = Number(value)
+      setProgress(next)
+      if (audioRef.current?.duration) {
+        const nextTime = audioRef.current.duration * next / 100
+        audioRef.current.currentTime = nextTime
+        setCurrentTime(nextTime)
+      }
+    }
+
+    const musicPlayer = {
+      activeTrack, tracks, track, playing, volume, muted, progress, currentTime,
+      duration, playbackError, togglePlayback, changeTrack, selectTrack, setVolume,
+      setMuted, seek,
+    }
+
     const exportData = () => {
       const blob = new Blob([JSON.stringify({ books, notes, entries, themeId, favorites }, null, 2)], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
@@ -86,6 +277,27 @@
 
     return (
       <div className="app-shell" style={{ '--accent': currentTheme.accent }}>
+        <audio
+          ref={audioRef}
+          src={activeTrack.url}
+          preload="metadata"
+          onLoadedMetadata={event => setDuration(event.currentTarget.duration)}
+          onTimeUpdate={event => {
+            const audio = event.currentTarget
+            setCurrentTime(audio.currentTime)
+            setProgress(audio.duration ? audio.currentTime / audio.duration * 100 : 0)
+          }}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => changeTrack(track + 1, true)}
+          onError={() => {
+            setPlaying(false)
+            setPlaybackError('This track could not be loaded. Try another one.')
+          }}
+          aria-hidden="true"
+          tabIndex={-1}
+          style={{ display: 'none' }}
+        />
         <aside className={`sidebar ${navOpen ? 'open' : ''}`}>
           <button className="brand" onClick={() => setActive('home')} aria-label="Vibe Desk home">
             <span className="brand-mark"><Moon size={17} fill="currentColor" /></span>
@@ -110,20 +322,20 @@
         <main className="workspace">
           <AnimatePresence mode="wait">
             <motion.section key={active} className="page" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.22 }}>
-              {active === 'home' && <HomePage theme={currentTheme} themes={themes} favorites={favorites} books={books} notes={notes} now={now} setActive={setActive} />}
+              {active === 'home' && <HomePage theme={currentTheme} themes={themes} favorites={favorites} books={books} notes={notes} now={now} customization={customization} setActive={setActive} />}
               {active === 'themes' && <ThemesPage themes={themes} favorites={favorites} toggleFavorite={toggleFavorite} themeId={themeId} setThemeId={setThemeId} setPreview={setPreview} />}
               {active === 'books' && <BooksPage books={books} setBooks={setBooks} />}
               {active === 'notes' && <NotesPage notes={notes} setNotes={setNotes} />}
               {active === 'journal' && <JournalPage entries={entries} setEntries={setEntries} />}
-              {active === 'music' && <MusicPage />}
-              {active === 'customize' && <CustomizePage themeId={themeId} setThemeId={setThemeId} themes={themes} />}
+              {active === 'music' && <MusicPage player={musicPlayer} addAudioFiles={addAudioFiles} />}
+              {active === 'customize' && <CustomizePage themeId={themeId} setThemeId={setThemeId} themes={themes} settings={customization} setSettings={setCustomization} />}
               {active === 'settings' && <SettingsPage exportData={exportData} />}
             </motion.section>
           </AnimatePresence>
         </main>
 
         <AnimatePresence>{preview && <ThemePreview theme={preview} onClose={() => setPreview(null)} onApply={() => { setThemeId(preview.id); setPreview(null); setActive('themes') }} />}</AnimatePresence>
-        <AnimatePresence>{vibe && <VibeMode theme={currentTheme} themeId={themeId} setThemeId={setThemeId} themes={themes} books={books} notes={notes} now={now} onClose={() => setVibe(false)} />}</AnimatePresence>
+        <AnimatePresence>{vibe && <VibeMode theme={currentTheme} themeId={themeId} setThemeId={setThemeId} themes={themes} books={books} notes={notes} now={now} customization={customization} player={musicPlayer} onClose={() => setVibe(false)} />}</AnimatePresence>
       </div>
     )
   }
@@ -132,17 +344,17 @@
     return <div className="page-heading"><div>{eyebrow && <p className="eyebrow">{eyebrow}</p>}<h1>{title}</h1></div>{action}</div>
   }
 
-  function HomePage({ theme, themes, favorites, books, notes, now, setActive }) {
+  function HomePage({ theme, themes, favorites, books, notes, now, customization, setActive }) {
     const reading = books.find(b => b.status === 'Currently Reading') || books[0]
     const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 18 ? 'Good afternoon' : 'Good evening'
     return (
       <>
-        <PageHeading eyebrow={now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} title={`${greeting}, Tyrell.`} />
+        <PageHeading eyebrow={formatCalendarDate(now, customization.date)} title={customization.greeting ? `${greeting}, Tyrell.` : 'Your quiet space.'} />
         <div className={`home-grid ${notes.length ? '' : 'without-notes'}`}>
           <motion.div className="hero" style={{ backgroundImage: `linear-gradient(90deg, rgba(18,19,22,.72), rgba(18,19,22,.08)), url(${theme.image})` }} whileHover={{ scale: 1.002 }}>
             <div className="hero-content"><p>{theme.eyebrow}</p><h2>{theme.name}</h2><div className="hero-actions"><button className="primary" onClick={() => setActive('themes')}>Explore themes <ArrowRight size={15} /></button></div></div>
           </motion.div>
-          <div className="clock-card"><Clock3 size={17} /><div><strong>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</strong><span>{now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</span></div></div>
+          <div className="clock-card"><Clock3 size={17} /><div><strong>{formatClock(now, customization.format)}</strong><span>{formatCalendarDate(now, customization.date)}</span></div></div>
           <section className="home-section"><div className="section-title"><h3>Favorite places</h3><button onClick={() => setActive('themes')}>View all</button></div><div className="favorite-row">{favorites.slice(0, 3).map(id => { const t = themes.find(x => x.id === id); return t && <button className="favorite-place" key={id} style={{ backgroundImage: `url(${t.image})` }} onClick={() => setActive('themes')}><span>{t.name}</span></button> })}</div></section>
           <section className="reading-card"><div className="section-title"><h3>Currently reading</h3><button onClick={() => setActive('books')}>Library</button></div>{reading && <div className="reading-row"><img src={reading.cover} alt="" /><div><span>{reading.author}</span><h3>{reading.title}</h3><div className="progress"><i style={{ width: `${reading.page / reading.total * 100}%` }} /></div><small>{Math.round(reading.page / reading.total * 100)}% · page {reading.page}</small></div></div>}</section>
           {notes.length > 0 && <section className="notes-preview"><div className="section-title"><h3>Recent notes</h3><button onClick={() => setActive('notes')}>Open canvas</button></div><div className="mini-note-row">{notes.slice(0, 2).map(note => <div key={note.id} style={{ background: note.color }}><Pin size={13} /><p>{note.text}</p></div>)}</div></section>}
@@ -165,7 +377,34 @@
   function BooksPage({ books, setBooks }) {
     const [editing, setEditing] = useState(null)
     const [search, setSearch] = useState('')
+    const [coverError, setCoverError] = useState('')
     const filtered = books.filter(b => `${b.title} ${b.author}`.toLowerCase().includes(search.toLowerCase()))
+    const uploadCover = async (event) => {
+      const input = event.currentTarget
+      const file = input.files?.[0]
+      input.value = ''
+      if (!file) return
+      const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'])
+      if (!allowedTypes.has(file.type.toLowerCase()) || file.size === 0 || file.size > 8 * 1024 * 1024) {
+        setCoverError('Choose a supported image under 8 MB.')
+        return
+      }
+      if (!await hasValidImageData(file)) {
+        setCoverError('This image file could not be verified.')
+        return
+      }
+      const reader = new FileReader()
+      reader.onerror = () => setCoverError('The image could not be read.')
+      reader.onload = () => {
+        if (typeof reader.result !== 'string') {
+          setCoverError('The image could not be read.')
+          return
+        }
+        setCoverError('')
+        setEditing(old => ({ ...old, cover: reader.result }))
+      }
+      reader.readAsDataURL(file)
+    }
     const save = (e) => {
       e.preventDefault()
       const fd = new FormData(e.currentTarget)
@@ -177,7 +416,7 @@
       <PageHeading eyebrow="PERSONAL LIBRARY" title="My Books" action={<button className="primary" onClick={() => setEditing({})}><Plus size={16} /> Add book</button>} />
       <div className="toolbar"><label className="search"><Search size={16} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search title or author" /></label></div>
       <div className="books-grid">{filtered.map(book => <motion.article key={book.id} className="book-card" whileHover={{ y: -3 }}><div className="book-cover"><img src={book.cover} alt="" /><span>{book.status}</span></div><div className="book-details"><p>{book.author}</p><h3>{book.title}</h3><div className="progress"><i style={{ width: `${book.page / book.total * 100}%` }} /></div><small>{book.page} of {book.total} pages</small><div className="book-actions"><button onClick={() => setEditing(book)}>Edit</button><button aria-label="Delete book" onClick={() => setBooks(old => old.filter(b => b.id !== book.id))}><Trash2 size={15} /></button></div></div></motion.article>)}</div>
-      <AnimatePresence>{editing && <Modal title={editing.id ? 'Edit book' : 'Add a book'} onClose={() => setEditing(null)}><form className="form-grid" onSubmit={save}><label>Title<input name="title" defaultValue={editing.title || ''} required /></label><label>Author<input name="author" defaultValue={editing.author || ''} required /></label><label>Status<select name="status" defaultValue={editing.status || 'Want to Read'}><option>Want to Read</option><option>Currently Reading</option><option>Finished</option></select></label><label>Current page<input name="page" type="number" min="0" defaultValue={editing.page || 0} /></label><label>Total pages<input name="total" type="number" min="1" defaultValue={editing.total || 1} /></label><label className="wide">Cover image<input type="file" accept="image/*" onChange={e => { const file = e.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => setEditing(old => ({ ...old, cover: reader.result })); reader.readAsDataURL(file) }} /></label><label className="wide">Personal notes<textarea name="notes" defaultValue={editing.notes || ''} /></label><button className="primary wide" type="submit">Save book</button></form></Modal>}</AnimatePresence>
+      <AnimatePresence>{editing && <Modal title={editing.id ? 'Edit book' : 'Add a book'} onClose={() => { setEditing(null); setCoverError('') }}><form className="form-grid" onSubmit={save}><label>Title<input name="title" defaultValue={editing.title || ''} required /></label><label>Author<input name="author" defaultValue={editing.author || ''} required /></label><label>Status<select name="status" defaultValue={editing.status || 'Want to Read'}><option>Want to Read</option><option>Currently Reading</option><option>Finished</option></select></label><label>Current page<input name="page" type="number" min="0" defaultValue={editing.page || 0} /></label><label>Total pages<input name="total" type="number" min="1" defaultValue={editing.total || 1} /></label><label className="wide">Cover image<input type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onChange={uploadCover} /></label>{coverError && <p className="form-error wide" role="alert">{coverError}</p>}<label className="wide">Personal notes<textarea name="notes" defaultValue={editing.notes || ''} /></label><button className="primary wide" type="submit">Save book</button></form></Modal>}</AnimatePresence>
     </>
   }
 
@@ -208,91 +447,50 @@
     </>
   }
 
-  function MusicPage() {
-    const [playing, setPlaying] = useState(false)
-    const [track, setTrack] = useState(0)
-    const [volume, setVolume] = useState(55)
-    const [progress, setProgress] = useState(0)
-    const [currentTime, setCurrentTime] = useState(0)
-    const [duration, setDuration] = useState(0)
-    const [uploads, setUploads] = useState([])
-    const [ambient, setAmbient] = useState({ Rain: 42, Fireplace: 18, Wind: 0, Birds: 12 })
-    const audioRef = useRef(null)
-    const shouldAutoPlay = useRef(false)
-    const tracks = [...musicTracks, ...uploads]
-    const activeTrack = tracks[track] || tracks[0]
-
-    useEffect(() => () => uploads.forEach(item => URL.revokeObjectURL(item.url)), [uploads])
-    useEffect(() => { if (audioRef.current) audioRef.current.volume = volume / 100 }, [volume])
-    useEffect(() => {
-      const audio = audioRef.current
-      if (!audio) return
-      setProgress(0)
-      setCurrentTime(0)
-      setDuration(0)
-      audio.load()
-      if (shouldAutoPlay.current) {
-        audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
-        shouldAutoPlay.current = false
-      } else {
-        setPlaying(false)
-      }
-    }, [track])
-
-    const togglePlayback = async () => {
-      const audio = audioRef.current
-      if (!audio) return
-      if (playing) {
-        audio.pause()
-        setPlaying(false)
-      } else {
-        try {
-          await audio.play()
-          setPlaying(true)
-        } catch {
-          setPlaying(false)
-        }
-      }
-    }
-
-    const addFiles = (event) => {
-      const files = Array.from(event.target.files || []).filter(file => file.type.startsWith('audio/'))
-      if (!files.length) return
-      setUploads(old => [...old, ...files.map(file => ({ name: file.name.replace(/\.[^.]+$/, ''), artist: 'Your uploaded audio', url: URL.createObjectURL(file) }))])
-    }
-
-    const changeTrack = (next) => {
-      shouldAutoPlay.current = playing
-      setTrack((next + tracks.length) % tracks.length)
-    }
-
-    const selectTrack = (next) => {
-      shouldAutoPlay.current = true
-      setTrack(next)
-    }
-
-    const formatTime = (seconds) => {
+  function MusicPage({ player, addAudioFiles }) {
+    const [uploadError, setUploadError] = useState('')
+    const { activeTrack, tracks, track, playing, volume, muted, progress, currentTime, duration, playbackError } = player
+    const formatTime = seconds => {
       if (!Number.isFinite(seconds)) return '0:00'
-      const minutes = Math.floor(seconds / 60)
-      const remainder = Math.floor(seconds % 60)
-      return `${minutes}:${remainder.toString().padStart(2, '0')}`
+      return `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`
+    }
+
+    const addFiles = async (event) => {
+      const input = event.currentTarget
+      const files = Array.from(input.files || [])
+      input.value = ''
+      const allowedTypes = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/aac', 'audio/flac', 'audio/webm', 'audio/opus', 'audio/x-m4a'])
+      const valid = []
+      for (const file of files) {
+        if (allowedTypes.has(file.type.toLowerCase()) && file.size <= 50 * 1024 * 1024 && await hasValidAudioData(file)) valid.push(file)
+      }
+      const overLimit = tracks.length - musicTracks.length + valid.length > 20
+      if (valid.length !== files.length || overLimit) {
+        setUploadError(overLimit
+          ? 'You can add up to 20 audio files per session.'
+          : 'Choose supported audio files under 50 MB each.')
+      } else {
+        setUploadError('')
+      }
+      if (valid.length && !overLimit) addAudioFiles(valid)
+      event.target.value = ''
     }
 
     return <>
-      <PageHeading eyebrow="SOUND ROOM" title="Music" action={<label className="secondary upload"><Upload size={15} /> Upload audio<input type="file" accept="audio/*" multiple onChange={addFiles} /></label>} />
+      <PageHeading eyebrow="SOUND ROOM" title="Music" action={<label className="secondary upload"><Upload size={15} /> Upload audio<input type="file" accept="audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/ogg,audio/mp4,audio/aac,audio/flac,audio/webm,audio/opus,audio/x-m4a" multiple onChange={addFiles} /></label>} />
+      {uploadError && <p className="form-error" role="alert">{uploadError}</p>}
+      {playbackError && <p className="form-error" role="status">{playbackError}</p>}
       <div className="music-layout"><section className="player">
-        <audio ref={audioRef} src={activeTrack.url} preload="metadata" onLoadedMetadata={e => setDuration(e.currentTarget.duration)} onEnded={() => changeTrack(track + 1)} onTimeUpdate={e => { setCurrentTime(e.currentTarget.currentTime); setProgress(e.currentTarget.duration ? e.currentTarget.currentTime / e.currentTarget.duration * 100 : 0) }} />
         <div className="album-art"><div className="album-ring" /><Moon size={54} /></div>
         <div className="track-meta"><p>NOW PLAYING</p><h2>{activeTrack.name}</h2><span>{activeTrack.artist}</span></div>
-        <div className="seek"><span>{formatTime(currentTime)}</span><input type="range" value={progress} onChange={e => { const next = Number(e.target.value); setProgress(next); if (audioRef.current?.duration) { const nextTime = audioRef.current.duration * next / 100; audioRef.current.currentTime = nextTime; setCurrentTime(nextTime) } }} /><span>{formatTime(duration)}</span></div>
-        <div className="player-controls"><button onClick={() => changeTrack(track - 1)} aria-label="Previous track"><ArrowLeft /></button><button className="play" onClick={togglePlayback} aria-label={playing ? 'Pause' : 'Play'}>{playing ? <Pause fill="currentColor" /> : <span className="play-shape" />}</button><button onClick={() => changeTrack(track + 1)} aria-label="Next track"><ArrowRight /></button></div>
-        <div className="volume"><SlidersHorizontal size={15} /><input type="range" value={volume} onChange={e => setVolume(Number(e.target.value))} aria-label="Music volume" /></div>
-      </section><section className="mixer"><div className="section-title"><h3>Library</h3><span>{tracks.length} tracks</span></div><div className="track-list">{tracks.map((item, index) => <button key={`${item.name}-${index}`} className={index === track ? 'active' : ''} onClick={() => selectTrack(index)}><span className="track-number">{index === track && playing ? <Pause size={13} /> : index + 1}</span><span><b>{item.name}</b><small>{item.artist}</small></span></button>)}</div><div className="section-title ambient-title"><h3>Ambient sounds</h3><span>Independent levels</span></div>{Object.entries(ambient).map(([name, value]) => <div className="sound-row" key={name}><button className={value ? 'on' : ''} onClick={() => setAmbient(old => ({ ...old, [name]: old[name] ? 0 : 40 }))}><span /></button><b>{name}</b><input type="range" value={value} onChange={e => setAmbient(old => ({ ...old, [name]: Number(e.target.value) }))} /><small>{value}%</small></div>)}</section></div>
+        <div className="seek"><span>{formatTime(currentTime)}</span><input type="range" min="0" max="100" value={progress} aria-label="Track position" onChange={event => player.seek(event.target.value)} /><span>{formatTime(duration)}</span></div>
+        <div className="player-controls"><button onClick={() => player.changeTrack(track - 1)} aria-label="Previous track"><ArrowLeft /></button><button className="play" onClick={player.togglePlayback} aria-label={playing ? 'Pause' : 'Play'}>{playing ? <Pause fill="currentColor" /> : <span className="play-shape" />}</button><button onClick={() => player.changeTrack(track + 1)} aria-label="Next track"><ArrowRight /></button></div>
+        <div className="volume"><SlidersHorizontal size={15} /><input type="range" min="0" max="100" value={volume} onChange={event => { player.setVolume(Number(event.target.value)); player.setMuted(false) }} aria-label="Music volume" /><button onClick={() => player.setMuted(value => !value)} aria-label={muted ? 'Unmute music' : 'Mute music'}>{muted ? <VolumeX size={15} /> : <Volume2 size={15} />}</button></div>
+      </section><section className="mixer"><div className="section-title"><h3>Library</h3><span>{tracks.length} tracks</span></div><div className="track-list">{tracks.map((item, index) => <button key={`${item.name}-${index}`} className={index === track ? 'active' : ''} onClick={() => player.selectTrack(index)}><span className="track-number">{index === track && playing ? <Pause size={13} /> : index + 1}</span><span><b>{item.name}</b><small>{item.artist}</small></span></button>)}</div></section></div>
     </>
   }
 
-  function CustomizePage({ themeId, setThemeId, themes }) {
-    const [settings, setSettings] = usePersisted('vibe-customization', { format: '24', date: 'Full date', blur: 8, brightness: 72, motion: 'Subtle', greeting: true })
+  function CustomizePage({ themeId, setThemeId, themes, settings, setSettings }) {
     const patch = (key, value) => setSettings(old => ({ ...old, [key]: value }))
     return <>
       <PageHeading eyebrow="MAKE IT YOURS" title="Customize" action={<button className="secondary" onClick={() => setSettings({ format: '24', date: 'Full date', blur: 8, brightness: 72, motion: 'Subtle', greeting: true })}><RotateCcw size={15} /> Reset defaults</button>} />
@@ -302,16 +500,48 @@
 
   function SettingsPage({ exportData }) {
     const [confirm, setConfirm] = useState(false)
-    const reset = () => { localStorage.clear(); location.reload() }
+    const [importError, setImportError] = useState('')
+    const reset = () => {
+      Object.keys(localStorage).filter(key => key.startsWith('vibe-')).forEach(key => localStorage.removeItem(key))
+      location.reload()
+    }
     const importData = (e) => {
-      const file = e.target.files[0]; if (!file) return
+      const input = e.currentTarget
+      const file = input.files?.[0]
+      input.value = ''
+      if (!file) return
+      if (file.size === 0 || file.size > 5 * 1024 * 1024) {
+        setImportError('Choose a non-empty JSON export under 5 MB.')
+        return
+      }
+      setImportError('')
       const reader = new FileReader()
-      reader.onload = () => { try { const data = JSON.parse(reader.result); Object.entries(data).forEach(([key, value]) => localStorage.setItem(`vibe-${key === 'themeId' ? 'theme' : key}`, JSON.stringify(value))); location.reload() } catch { alert('This file could not be read.') } }
+      reader.onerror = () => setImportError('The selected file could not be read.')
+      reader.onload = () => {
+        let data
+        try {
+          data = JSON.parse(String(reader.result))
+        } catch {
+          setImportError('This file is not valid JSON.')
+          return
+        }
+        if (!isValidExport(data)) {
+          setImportError('This file does not match a valid VIBE DESK export.')
+          return
+        }
+        try {
+          Object.entries(data).forEach(([key, value]) => localStorage.setItem(`vibe-${key === 'themeId' ? 'theme' : key}`, JSON.stringify(value)))
+          location.reload()
+        } catch (error) {
+          console.error('Could not save imported workspace data', error)
+          setImportError('The data could not be saved. Check available browser storage and try again.')
+        }
+      }
       reader.readAsText(file)
     }
     return <>
       <PageHeading eyebrow="PREFERENCES" title="Settings" />
-      <div className="settings-layout"><section><h3>General</h3><label>Name<input defaultValue="Tyrell" /></label><label>Start page<select defaultValue="Home"><option>Home</option><option>Explore Themes</option><option>My Journal</option></select></label></section><section><h3>Data management</h3><p>Keep an offline copy of your books, notes, journal, and theme preferences.</p><div className="settings-actions"><button className="secondary" onClick={exportData}><Download size={15} /> Export JSON</button><label className="secondary upload"><Upload size={15} /> Import JSON<input type="file" accept=".json,application/json" onChange={importData} /></label><button className="danger" onClick={() => setConfirm(true)}>Reset application</button></div></section></div>
+      <div className="settings-layout"><section><h3>General</h3><label>Name<input defaultValue="Tyrell" /></label><label>Start page<select defaultValue="Home"><option>Home</option><option>Explore Themes</option><option>My Journal</option></select></label></section><section><h3>Data management</h3><p>Keep an offline copy of your books, notes, journal, and theme preferences.</p><div className="settings-actions"><button className="secondary" onClick={exportData}><Download size={15} /> Export JSON</button><label className="secondary upload"><Upload size={15} /> Import JSON<input type="file" accept=".json,application/json" onChange={importData} /></label><button className="danger" onClick={() => setConfirm(true)}>Reset application</button>{importError && <p className="form-error wide" role="alert">{importError}</p>}</div></section></div>
       <AnimatePresence>{confirm && <Modal title="Reset VIBE DESK?" onClose={() => setConfirm(false)}><p className="confirm-text">This clears all locally saved books, notes, journal entries, and preferences.</p><div className="confirm-actions"><button className="secondary" onClick={() => setConfirm(false)}>Cancel</button><button className="danger" onClick={reset}>Reset everything</button></div></Modal>}</AnimatePresence>
     </>
   }
@@ -320,89 +550,83 @@
     return <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><motion.div className="modal" initial={{ y: 12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 12, opacity: 0 }}><div className="modal-head"><h2>{title}</h2><button onClick={onClose}><X size={18} /></button></div>{children}</motion.div></motion.div>
   }
 
-  function VibeMode({ theme, themeId, setThemeId, themes, books, notes, now, onClose }) {
+  function VibeMode({ theme, themeId, setThemeId, themes, books, notes, now, customization, player, onClose }) {
     const [controls, setControls] = useState(true)
-    const [playing, setPlaying] = useState(false)
-    const [track, setTrack] = useState(0)
-    const [volume, setVolume] = useState(45)
-    const [muted, setMuted] = useState(false)
-    const audioRef = useRef(null)
-    const shouldAutoPlay = useRef(false)
+    const [isFullscreen, setIsFullscreen] = useState(false)
+    const [fullscreenNotice, setFullscreenNotice] = useState('')
+    const vibeRef = useRef(null)
     const timer = useRef()
-    const activeTrack = musicTracks[track]
-    const toggleFullscreen = () => {
-      if (document.fullscreenElement) document.exitFullscreen()
-      else document.documentElement.requestFullscreen?.()
-    }
-    const togglePlayback = async () => {
-      const audio = audioRef.current
-      if (!audio) return
-      if (playing) {
-        audio.pause()
-        setPlaying(false)
-      } else {
-        try {
-          await audio.play()
-          setPlaying(true)
-        } catch {
-          setPlaying(false)
-        }
+    const { activeTrack, playing, muted, progress, volume, playbackError, setMuted, setVolume, togglePlayback, changeTrack } = player
+    const toggleFullscreen = useCallback(async () => {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen()
+        return
       }
-    }
-    const changeTrack = (next, autoplay = playing) => {
-      shouldAutoPlay.current = autoplay
-      setTrack((next + musicTracks.length) % musicTracks.length)
-    }
-    useEffect(() => {
-      if (audioRef.current) audioRef.current.volume = muted ? 0 : volume / 100
-    }, [volume, muted])
-    useEffect(() => {
-      const audio = audioRef.current
-      if (!audio) return
-      audio.load()
-      if (shouldAutoPlay.current) {
-        audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
-        shouldAutoPlay.current = false
-      } else {
-        setPlaying(false)
+      if (isFullscreen) {
+        setIsFullscreen(false)
+        return
       }
-    }, [track])
+      if (!vibeRef.current?.requestFullscreen) {
+        setIsFullscreen(true)
+        return
+      }
+      try {
+        await vibeRef.current.requestFullscreen()
+      } catch (error) {
+        console.error('Could not enter browser fullscreen', error)
+        setFullscreenNotice('Browser fullscreen is unavailable; immersive view is enabled.')
+        setIsFullscreen(true)
+      }
+    }, [isFullscreen])
     useEffect(() => {
-      const move = () => { setControls(true); clearTimeout(timer.current); timer.current = setTimeout(() => setControls(false), 2200) }
+      const onFullscreenChange = () => setIsFullscreen(document.fullscreenElement === vibeRef.current)
+      document.addEventListener('fullscreenchange', onFullscreenChange)
+      return () => document.removeEventListener('fullscreenchange', onFullscreenChange)
+    }, [])
+    useEffect(() => {
+      if (!fullscreenNotice) return
+      const timeout = setTimeout(() => setFullscreenNotice(''), 4000)
+      return () => clearTimeout(timeout)
+    }, [fullscreenNotice])
+    useEffect(() => {
+      const move = () => { setControls(true); clearTimeout(timer.current); timer.current = setTimeout(() => setControls(false), 3200) }
       const onKey = (event) => {
         if (event.key.toLowerCase() === 'm') setMuted(value => !value)
         if (event.key.toLowerCase() === 'f') toggleFullscreen()
       }
-      window.addEventListener('mousemove', move)
+      window.addEventListener('pointermove', move)
+      window.addEventListener('touchstart', move, { passive: true })
       window.addEventListener('keydown', onKey)
-      return () => { window.removeEventListener('mousemove', move); window.removeEventListener('keydown', onKey); clearTimeout(timer.current) }
-    }, [])
+      return () => { window.removeEventListener('pointermove', move); window.removeEventListener('touchstart', move); window.removeEventListener('keydown', onKey); clearTimeout(timer.current) }
+    }, [toggleFullscreen, setMuted])
     const reading = books.find(b => b.status === 'Currently Reading')
     const selectedNote = notes.find(n => n.pinned) || notes[0]
-    return <motion.div className="vibe-mode" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} style={{ backgroundImage: `linear-gradient(rgba(8,10,12,.18), rgba(8,10,12,.42)), url(${theme.image})` }}>
-      <audio ref={audioRef} src={activeTrack.url} preload="metadata" onEnded={() => changeTrack(track + 1, true)} />
-      <SceneEffects scene={theme.scene} />
-      <div className="vibe-clock"><strong>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</strong><p>{now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</p></div>
+    return <motion.div ref={vibeRef} className={`vibe-mode ${isFullscreen ? 'immersive' : ''}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      <div className="vibe-background" style={{ backgroundImage: `linear-gradient(rgba(8,10,12,.18), rgba(8,10,12,.42)), url(${theme.image})`, filter: `blur(${customization.blur}px) brightness(${customization.brightness / 72})` }} />
+      <SceneEffects scene={theme.scene} motion={customization.motion} />
+      <div className="vibe-clock"><strong>{formatClock(now, customization.format)}</strong><p>{formatCalendarDate(now, customization.date)}</p></div>
       {reading && <motion.div className="vibe-book" initial={{ x: -20, opacity: 0 }} animate={{ x: 0, opacity: 1 }}><img src={reading.cover} alt="" /><div><small>CURRENTLY READING</small><h3>{reading.title}</h3><div className="progress"><i style={{ width: `${reading.page / reading.total * 100}%` }} /></div></div></motion.div>}
       {selectedNote && <motion.div className="vibe-note" initial={{ x: 20, opacity: 0 }} animate={{ x: 0, opacity: 1 }} style={{ background: selectedNote.color }}><Pin size={14} /><p>{selectedNote.text}</p></motion.div>}
+      {(fullscreenNotice || playbackError) && <div className="vibe-notice" role="status">{fullscreenNotice || playbackError}</div>}
       <motion.div className="vibe-music" initial={{ x: '-50%', y: 18, opacity: 0 }} animate={{ x: '-50%', y: 0, opacity: 1 }}>
-        <motion.div className="vibe-record" animate={{ rotate: playing ? 360 : 0 }} transition={{ duration: 7, repeat: playing ? Infinity : 0, ease: 'linear' }}><Music2 size={17} /></motion.div>
-        <div className="vibe-track"><b>{activeTrack.name}</b><small>{activeTrack.artist}</small></div>
-        <div className={`vibe-wave ${playing ? 'playing' : ''}`} aria-hidden="true">{[0, 1, 2, 3, 4].map(bar => <motion.i key={bar} animate={playing ? { scaleY: [0.35, 1, 0.45, 0.8, 0.35] } : { scaleY: 0.2 }} transition={playing ? { duration: 0.9, repeat: Infinity, delay: bar * 0.12, ease: 'easeInOut' } : { duration: 0.2 }} />)}</div>
+        <motion.div className="vibe-record" animate={{ rotate: playing && customization.motion !== 'Still' ? 360 : 0 }} transition={{ duration: 7, repeat: playing && customization.motion !== 'Still' ? Infinity : 0, ease: 'linear' }}><Music2 size={17} /></motion.div>
+        <div className="vibe-track"><b>{activeTrack.name}</b><small>{activeTrack.artist}</small><span className="vibe-progress"><i style={{ width: `${progress}%` }} /></span></div>
+        <div className={`vibe-wave ${playing && customization.motion !== 'Still' ? 'playing' : ''}`} aria-hidden="true">{[0, 1, 2, 3, 4].map(bar => <motion.i key={bar} animate={playing && customization.motion !== 'Still' ? { scaleY: [0.35, 1, 0.45, 0.8, 0.35] } : { scaleY: 0.2 }} transition={playing && customization.motion !== 'Still' ? { duration: 0.9, repeat: Infinity, delay: bar * 0.12, ease: 'easeInOut' } : { duration: 0.2 }} />)}</div>
         <div className="vibe-music-actions">
-          <button onClick={() => changeTrack(track - 1)} aria-label="Previous track"><SkipBack size={15} /></button>
+          <button onClick={() => changeTrack(player.track - 1)} aria-label="Previous track"><SkipBack size={15} /></button>
           <button className="vibe-play" onClick={togglePlayback} aria-label={playing ? 'Pause music' : 'Play music'}>{playing ? <Pause size={15} fill="currentColor" /> : <span className="play-shape" />}</button>
-          <button onClick={() => changeTrack(track + 1)} aria-label="Next track"><SkipForward size={15} /></button>
+          <button onClick={() => changeTrack(player.track + 1)} aria-label="Next track"><SkipForward size={15} /></button>
         </div>
         <input className="vibe-volume" type="range" min="0" max="100" value={volume} aria-label="Music volume" onChange={e => { setVolume(Number(e.target.value)); setMuted(false) }} />
         <button className="vibe-mute" onClick={() => setMuted(value => !value)} aria-label={muted ? 'Unmute music' : 'Mute music'}>{muted ? <VolumeX size={15} /> : <Volume2 size={15} />}</button>
       </motion.div>
-      <motion.div className={`vibe-controls ${controls ? 'visible' : ''}`} animate={{ opacity: controls ? 1 : 0 }}><button onClick={onClose}><ArrowLeft size={16} /> Exit Vibe</button><div><button onClick={toggleFullscreen} aria-label="Fullscreen"><Expand size={16} /></button></div><select value={themeId} onChange={e => setThemeId(e.target.value)} aria-label="Scene">{themes.map(t => <option value={t.id} key={t.id}>{t.name}</option>)}</select></motion.div>
+      <motion.div className={`vibe-controls ${controls ? 'visible' : ''}`} animate={{ opacity: controls ? 1 : 0, y: controls ? 0 : 8 }} style={{ pointerEvents: controls ? 'auto' : 'none' }}><button onClick={onClose}><ArrowLeft size={16} /> <span>Exit Vibe</span></button><button className="vibe-fullscreen" onClick={toggleFullscreen} aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}><Expand size={16} /><span>{isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}</span></button><select value={themeId} onChange={e => setThemeId(e.target.value)} aria-label="Scene">{themes.map(t => <option value={t.id} key={t.id}>{t.name}</option>)}</select></motion.div>
     </motion.div>
   }
 
-  function SceneEffects({ scene }) {
-    const particles = useMemo(() => Array.from({ length: scene === 'stars' ? 22 : 16 }, (_, i) => ({ id: i, left: (i * 37) % 100, delay: (i % 7) * .6, duration: 7 + (i % 5) })), [scene])
+  function SceneEffects({ scene, motion: motionIntensity = 'Subtle' }) {
+    const particles = useMemo(() => Array.from({ length: motionIntensity === 'Immersive' ? 36 : scene === 'stars' ? 22 : 16 }, (_, i) => ({ id: i, left: (i * 37) % 100, delay: (i % 7) * .6, duration: 7 + (i % 5) })), [scene, motionIntensity])
+    if (motionIntensity === 'Still') return null
     return <div className={`scene-effects ${scene}`}>{particles.map(p => <i key={p.id} style={{ left: `${p.left}%`, animationDelay: `${p.delay}s`, animationDuration: `${p.duration}s` }} />)}</div>
   }
 
